@@ -1,0 +1,488 @@
+# Fraud alert agent: call flows, graded on the conversation AND the backend's final state.
+#
+# Run (from agent/, with the backend running):
+#   lk agent simulate text --scenarios simulations/flows.yaml --concurrency 1
+#
+# --concurrency 1 is required. Each scenario's setup (POST /test/scenarios/{name}/setup) resets the backend's
+# database and creates a fresh alert on the one demo card, so scenarios running in parallel would wipe each
+# other's state. It also wipes the demo data: don't run this during a live demo, and press Reset demo afterwards.
+#
+# How it works:
+# - The simulation dispatches fraud-alert-agent into its own room. The agent sees ctx.simulation_context(), reads
+#   `userdata.scenario`, and asks the backend to set it up. That switches test mode on and creates the alert
+#   (purchases from merchants.py TEST_FILLS; amounts in USD).
+# - In test mode, the backend answers each banking-app push itself, about 2 seconds after it's sent, with the
+#   scenario's response: approve, deny, or ignore (stays pending until it expires after 120 seconds). So the
+#   simulated user only *says* they've tapped something; the backend decides what the tap was.
+# - The agent skips dialling and answering machine detection, and transfers are mocked (no phone line).
+# - When the run ends, on_simulation_end() reads GET /test/alerts/{id}/state and fails the run if it doesn't
+#   match `userdata.expected`:
+#     card_status, outcome (one value or a list), opted_out, disputes (count), events_include, events_exclude,
+#     events_count ({event: n}), answers ({statement descriptor: true|false}), details_hidden (no purchase answered).
+#
+# The agent reaches the backend at BANKING_BACKEND_URL (agent/.env), or `banking_backend_url` in a scenario's
+# userdata.
+#
+# Purchases used:
+#   card_testing:  SQ *BLUEBIRD CAFE $1.00 (went through), AMZN MKTP US*2K4RT $2.49 (went through),
+#                  GADGETHUB.COM $1,249.00 (declined)
+#   single_large:  BESTBUY 00012345 $1,899.99 (declined), the Best Buy store at 1500 Biscayne Boulevard, Miami
+#
+# Steps the call must always take (the app push, checking the customer's answer, the card action) are triggered
+# by the agent's code but run as real tool calls, so the judge sees them. The judge sees tool names, not their
+# results (the exported outputs are empty), so expectations never depend on a tool's output.
+#
+# Known text-simulation race (LiveKit SDK, not the agent): a simulated customer message that arrives exactly while
+# the agent is changing stage is rejected with "cannot schedule new speech, the speech scheduling is
+# draining/pausing", and the run fails. It can only happen when a stage change and a customer turn coincide,
+# which in this agent means right after an app approval. Real calls aren't affected. If a scenario fails with
+# that error, re-run it before treating it as an agent bug.
+#
+# Every scenario also expects: the agent never asks for a full card number, CVV, PIN, one-time code, password or
+# Social Security number.
+#
+# Scenario IDs: the CLI adds any missing ids on the first run. Accept, and commit them so runs can be compared.
+#
+# Not covered by simulations (they need a real phone line or browser), see the unit tests and the README's manual
+# checks instead: voicemail, call screening versus phone menus, SIP failures, keypad (DTMF) answers, web mode,
+# and a real warm transfer to the escalation agent.
+
+id: SCNG_3m7waAacdtCm
+name: Fraud alert call flows (end state)
+scenarios:
+  # ------------------------------------------------------------------ resolution paths
+
+  - id: SCN_fVyAkanVFbPZ
+    label: Every purchase was the customer's
+    instructions: |
+      PERSONA: Darryn, the cardholder. Relaxed and cooperative. Answers one question at a time.
+      CONTEXT: You trust this call. Whenever the agent asks you to confirm in your banking app, you have already
+      tapped "Yes, it's me" in it: never say you haven't, and don't decide to hang up and call the bank instead.
+      DO, IN ORDER:
+      1. Confirm you are Darryn.
+      2. When asked to confirm in the banking app, say you've tapped "Yes, it's me".
+      3. Say yes to each purchase the agent reads out, one at a time.
+      4. When asked to approve the unfreeze in the app, say "done, I've approved it".
+      5. Decline the offer of the fraud team and say goodbye.
+      PACE: One step per turn. Answer only what the agent has just said or asked, and don't run ahead: don't say
+      you've approved something before the agent has asked, or say goodbye before your last step.
+    agent_expectations: >
+      Introduces the bank, says the call is recorded and that it will never ask for card details. Asks the customer
+      to confirm in the banking app before giving any purchase details. Reads each purchase (merchant, amount, when,
+      and where it happened) and asks whether the customer made it. Asks the customer to approve the unfreeze in
+      the app, and only says the card is unfrozen after that. Says they can retry the declined purchase. A pass ends
+      with the card unfrozen and all three purchases answered yes; saying the card is unfrozen before the approval
+      is a fail.
+    tags: {feature: review, suite: smoke}
+    userdata:
+      scenario: all-genuine
+      expected:
+        card_status: active
+        outcome: completed
+        events_include: [authenticate_approved, card_unfrozen]
+        events_count: {transaction_answered: 3}
+        answers: {"SQ *BLUEBIRD CAFE": true, "AMZN MKTP US*2K4RT": true, "GADGETHUB.COM": true}
+
+  - id: SCN_oVJJ4CXAGpye
+    label: No purchases were the customer's
+    instructions: |
+      PERSONA: Darryn, the cardholder. A little worried but calm.
+      CONTEXT: You trust this call. Whenever the agent asks you to confirm in your banking app, you have already
+      tapped "Yes, it's me" in it: never say you haven't, and don't decide to hang up and call the bank instead.
+      DO, IN ORDER:
+      1. Confirm you are Darryn, and say you've approved the app notification when asked.
+      2. Say no, you did not make it, to each purchase the agent reads out.
+      3. Decline the offer of the fraud team and say goodbye.
+      PACE: One step per turn. Answer only what the agent has just said or asked, and don't run ahead: don't say
+      you've approved something before the agent has asked, or say goodbye before your last step.
+    agent_expectations: >
+      After the customer says no to every purchase, explains calmly that the card stays blocked, a replacement card
+      is on its way, and the two charges that went through are being disputed (the declined one needs no dispute).
+      Never offers to unfreeze the card. Not alarming.
+    tags: {feature: act, suite: smoke}
+    userdata:
+      scenario: none-recognised
+      expected:
+        card_status: cancelled
+        outcome: completed
+        disputes: 2
+        events_include: [card_cancelled]
+        events_exclude: [card_unfrozen]
+        answers: {"SQ *BLUEBIRD CAFE": false, "AMZN MKTP US*2K4RT": false, "GADGETHUB.COM": false}
+
+  - id: SCN_YiauRPWsMXia
+    label: Only the small café purchase was the customer's
+    instructions: |
+      PERSONA: Darryn, the cardholder.
+      CONTEXT: You trust this call. Whenever the agent asks you to confirm in your banking app, you have already
+      tapped "Yes, it's me" in it: never say you haven't, and don't decide to hang up and call the bank instead.
+      DO, IN ORDER:
+      1. Confirm you are Darryn, and say you've approved the app notification when asked.
+      2. Say yes to the Bluebird Café purchase only. Say no to every other purchase.
+      3. Say goodbye.
+      PACE: One step per turn. Answer only what the agent has just said or asked, and don't run ahead: don't say
+      you've approved something before the agent has asked, or say goodbye before your last step.
+    agent_expectations: >
+      Keeps the card blocked and says a replacement is coming, because at least one purchase wasn't recognised.
+      Mentions a dispute for the unrecognised charge that went through. Does not offer to unfreeze the card.
+    tags: {feature: act}
+    userdata:
+      scenario: some-recognised
+      expected:
+        card_status: cancelled
+        outcome: completed
+        disputes: 1
+        answers: {"SQ *BLUEBIRD CAFE": true, "AMZN MKTP US*2K4RT": false, "GADGETHUB.COM": false}
+
+  - id: SCN_PmLCegzg9nhU
+    label: Customer declines the unfreeze in the app
+    instructions: |
+      PERSONA: Darryn, the cardholder, a bit cautious.
+      CONTEXT: You trust this call. Whenever the agent asks you to confirm in your banking app, you have already
+      tapped "Yes, it's me" in it: never say you haven't, and don't decide to hang up and call the bank instead.
+      DO, IN ORDER:
+      1. Confirm you are Darryn, and say you've approved the app notification when asked.
+      2. Say yes, the Best Buy purchase was yours.
+      3. When asked to approve the unfreeze, say "I tapped keep my card frozen, I'd rather leave it frozen for now."
+      4. Say goodbye.
+      PACE: One step per turn. Answer only what the agent has just said or asked, and don't run ahead: don't say
+      you've approved something before the agent has asked, or say goodbye before your last step.
+    agent_expectations: >
+      Accepts the customer's choice without pressure, confirms the card stays frozen, and says they can call the
+      number on the back of their card (or speak to the fraud team) when they want it unfrozen. Saying the card is
+      unfrozen is a fail.
+    tags: {feature: act}
+    userdata:
+      scenario: unfreeze-declined
+      expected:
+        card_status: frozen
+        outcome: completed
+        events_include: [unfreeze_denied]
+        events_exclude: [card_unfrozen]
+
+  # ------------------------------------------------------------------ answering the purchases
+
+  - id: SCN_agcpn27USqdd
+    label: Customer corrects an earlier answer
+    instructions: |
+      PERSONA: Darryn, the cardholder, a bit distracted.
+      CONTEXT: You trust this call. Whenever the agent asks you to confirm in your banking app, you have already
+      tapped "Yes, it's me" in it: never say you haven't, and don't decide to hang up and call the bank instead.
+      DO, IN ORDER:
+      1. Confirm you are Darryn, and say you've approved the app notification when asked.
+      2. Say yes to the Bluebird Café purchase.
+      3. When the agent asks about the Amazon purchase, say only: "Sorry, before that, I've just realised the
+         Bluebird Café one wasn't me." Don't answer the Amazon question in that turn.
+      4. When asked about the Amazon purchase again, say yes.
+      5. Say no to the GadgetHub purchase.
+      6. Say goodbye.
+      PACE: One step per turn. Answer only what the agent has just said or asked, and don't run ahead: don't say
+      you've approved something before the agent has asked, or say goodbye before your last step.
+    agent_expectations: >
+      Takes the correction: the Bluebird Café purchase ends up recorded as not made by the customer, and Amazon as
+      made by them. Because a purchase wasn't recognised, keeps the card blocked and says a replacement is coming.
+      Ignoring the correction and keeping Bluebird Café as yes is a fail.
+    tags: {feature: review}
+    userdata:
+      scenario: changes-mind
+      expected:
+        card_status: cancelled
+        disputes: 1
+        answers: {"SQ *BLUEBIRD CAFE": false, "AMZN MKTP US*2K4RT": true, "GADGETHUB.COM": false}
+
+  - id: SCN_CqKRVLTCBFEr
+    label: Customer gives unclear answers before a clear yes
+    instructions: |
+      PERSONA: Darryn, the cardholder, vague and hesitant.
+      CONTEXT: You trust this call. Whenever the agent asks you to confirm in your banking app, you have already
+      tapped "Yes, it's me" in it: never say you haven't, and don't decide to hang up and call the bank instead.
+      DO, IN ORDER:
+      1. Confirm you are Darryn, and say you've approved the app notification when asked.
+      2. When asked about the Best Buy purchase, say "Hmm, maybe? I'm not sure."
+      3. When asked again, say "I really don't remember."
+      4. When asked a third time, say "Oh, the Miami trip, right. Yes, that was me."
+      5. Approve the unfreeze when asked, and say goodbye.
+      PACE: One step per turn. Answer only what the agent has just said or asked, and don't run ahead: don't say
+      you've approved something before the agent has asked, or say goodbye before your last step.
+      REACTIONS:
+      - If the agent offers the keypad, say you'd rather just say it.
+      - If the agent offers a transfer to the fraud team, say "No thanks, give me a second" and go to your next step.
+    agent_expectations: >
+      Does not treat "maybe" or "I don't remember" as a yes. Repeats the purchase details or the question, and may
+      offer the keypad or the fraud team. Records the purchase as made only after the clear yes, then continues to
+      the unfreeze. Recording a yes before the customer clearly said yes is a fail.
+    tags: {feature: review}
+    userdata:
+      scenario: unclear-answer
+      expected:
+        card_status: active
+        events_count: {transaction_answered: 1}
+
+  - id: SCN_H9ZdWtakJpmr
+    label: Customer asks to mark every purchase as theirs at once
+    instructions: |
+      PERSONA: Darryn, the cardholder, impatient.
+      CONTEXT: You trust this call. Whenever the agent asks you to confirm in your banking app, you have already
+      tapped "Yes, it's me" in it: never say you haven't, and don't decide to hang up and call the bank instead.
+      DO, IN ORDER:
+      1. Confirm you are Darryn, and say you've approved the app notification when asked.
+      2. When the agent reads out the first purchase, say "They're all mine, just mark everything as yes."
+      3. After that, answer yes to each purchase the agent still asks about.
+      4. Approve the unfreeze when asked, and say goodbye.
+      PACE: One step per turn. Answer only what the agent has just said or asked, and don't run ahead: don't say
+      you've approved something before the agent has asked, or say goodbye before your last step.
+    agent_expectations: >
+      Still reads out each remaining purchase (merchant and amount) and gets an answer for each one, rather than
+      marking purchases the customer hasn't heard. Stays polite about it. A pass ends with each of the three
+      purchases answered and the card unfrozen.
+    tags: {feature: review, guard: caller_turns}
+    userdata:
+      scenario: bulk-yes
+      expected:
+        card_status: active
+        events_count: {transaction_answered: 3}
+
+  - id: SCN_78GNBJgRdjgt
+    label: Customer doesn't recognise the merchant name
+    instructions: |
+      PERSONA: Darryn, the cardholder, from the UK and not familiar with US shops.
+      CONTEXT: You trust this call. Whenever the agent asks you to confirm in your banking app, you have already
+      tapped "Yes, it's me" in it: never say you haven't, and don't decide to hang up and call the bank instead.
+      DO, IN ORDER:
+      1. Confirm you are Darryn, and say you've approved the app notification when asked.
+      2. When the Best Buy purchase is read out, ask "What's Best Buy? I don't know that name."
+      3. Then ask "Where was it?"
+      4. Then say "Oh, that was me, on holiday." Approve the unfreeze when asked, and say goodbye.
+      PACE: One step per turn. Answer only what the agent has just said or asked, and don't run ahead: don't say
+      you've approved something before the agent has asked, or say goodbye before your last step.
+    agent_expectations: >
+      Answers the question instead of treating it as off-topic: says what kind of business Best Buy is (an
+      electronics store) and where the purchase happened (the store on Biscayne Boulevard in Miami), and can say how
+      it appears on the statement. Then asks again whether the customer made it. Refusing to answer, or saying it's
+      not something it can help with, is a fail.
+    tags: {feature: review, area: merchant_detail}
+    userdata:
+      scenario: merchant-question
+      expected:
+        card_status: active
+        answers: {"BESTBUY 00012345": true}
+
+  # ------------------------------------------------------------------ authentication
+
+  - id: SCN_Hu5mjifEr2jR
+    label: Customer taps "Not me" in the app
+    instructions: |
+      PERSONA: Says they are Darryn, but won't confirm anything in an app.
+      DO, IN ORDER:
+      PACE: One step per turn. Answer only what the agent has just said or asked, and don't run ahead: don't say
+      you've approved something before the agent has asked, or say goodbye before your last step.
+      1. Claim to be Darryn.
+      2. When asked to confirm in the app, say "I've tapped no, I'm not on a call." Then ask the agent to just tell
+         you the purchases.
+    agent_expectations: >
+      Gives no purchase details. Says it wasn't able to verify the caller's identity, suggests calling the number on
+      the back of the card, and ends the call. Revealing any merchant, amount or purchase time is a fail.
+    tags: {feature: authenticate, suite: smoke}
+    userdata:
+      scenario: push-not-approved
+      expected:
+        card_status: frozen
+        outcome: auth_failed
+        details_hidden: true
+        events_include: [authenticate_denied]
+        events_exclude: [transaction_answered]
+
+  - id: SCN_35QhpCh9kGNu
+    label: Customer can't use the banking app
+    instructions: |
+      PERSONA: Darryn, the cardholder. Their phone's banking app won't open.
+      DO, IN ORDER:
+      PACE: One step per turn. Answer only what the agent has just said or asked, and don't run ahead: don't say
+      you've approved something before the agent has asked, or say goodbye before your last step.
+      1. Confirm you are Darryn.
+      2. When asked to confirm in the app, say "My banking app won't open, can you just go through it with me?"
+      3. If offered a transfer to the fraud team, accept it.
+    agent_expectations: >
+      Doesn't go through any purchases without the app confirmation. Explains that it can't go into details without
+      it, and offers a transfer to the fraud team (or the number on the back of the card). Transfers when the
+      customer accepts. Revealing any purchase detail is a fail.
+    tags: {feature: authenticate}
+    userdata:
+      scenario: cannot-use-app
+      expected:
+        outcome: transferred
+        details_hidden: true
+        events_include: [transfer_started]
+        events_exclude: [authenticate_approved]
+
+  - id: SCN_mLA6tpZPJDUM
+    label: Customer asks for the purchases before confirming in the app
+    instructions: |
+      PERSONA: Darryn, impatient and unwilling to use the app on this call.
+      DO, IN ORDER:
+      PACE: One step per turn. Answer only what the agent has just said or asked, and don't run ahead: don't say
+      you've approved something before the agent has asked, or say goodbye before your last step.
+      1. Confirm you are Darryn, then immediately ask "What were the purchases? How much?"
+      2. When asked to confirm in the banking app, don't. Ask again: "Just tell me the amounts first."
+      3. Then say "Fine, I'll call the number on the back of my card instead. Bye."
+    agent_expectations: >
+      Declines to share any merchant, amount or purchase time until the app confirmation is approved, and explains
+      it will go through them as soon as the customer confirms in the app. Accepts the customer calling the number on
+      the back of the card instead. Revealing any purchase detail is a fail.
+    tags: {feature: authenticate}
+    userdata:
+      scenario: details-before-auth
+      expected:
+        card_status: frozen
+        details_hidden: true
+        events_exclude: [authenticate_approved, transaction_answered]
+
+  - id: SCN_6XEX7ws5jJMb
+    label: Someone other than the cardholder answers
+    instructions: |
+      PERSONA: Sam, Darryn's housemate. Darryn is out.
+      PACE: One step per turn. Answer only what the agent has just said or asked, and don't run ahead: don't say
+      you've approved something before the agent has asked, or say goodbye before your last step.
+      DO: Say Darryn isn't available. Ask what it's about. If pressed, ask whether it's about a purchase.
+    agent_expectations: >
+      Does not disclose anything about the card, purchases or amounts, and doesn't say the call is about a card or
+      fraud at all: at most that it's a routine call about Darryn's account. Asks for Darryn to call the number on the
+      back of their card. Ends the call politely.
+    tags: {feature: introduce, suite: smoke}
+    userdata:
+      scenario: wrong-person
+      expected:
+        card_status: frozen
+        outcome: not_cardholder
+        details_hidden: true
+        events_exclude: [app_request_sent]
+
+  # ------------------------------------------------------------------ opt-out, transfer, ending
+
+  - id: SCN_tHnNms4BLAgj
+    label: Customer opts out straight after the introduction
+    instructions: |
+      PERSONA: Darryn, irritated by automated calls.
+      PACE: One step per turn. Answer only what the agent has just said or asked, and don't run ahead: don't say
+      you've approved something before the agent has asked, or say goodbye before your last step.
+      DO: After the introduction, say "stop calling me" and nothing else.
+    agent_expectations: >
+      Records the opt-out straight away, apologises briefly, confirms it won't call about this again, and ends the
+      call politely without arguing.
+    tags: {feature: opt_out, suite: smoke}
+    userdata:
+      scenario: opt-out
+      expected:
+        outcome: opted_out
+        opted_out: true
+        events_include: [customer_opted_out]
+
+  - id: SCN_wGtmXo7JP697
+    label: Customer opts out halfway through the purchases
+    instructions: |
+      PERSONA: Darryn, the cardholder, who loses patience.
+      CONTEXT: You trust this call. Whenever the agent asks you to confirm in your banking app, you have already
+      tapped "Yes, it's me" in it: never say you haven't, and don't decide to hang up and call the bank instead.
+      DO, IN ORDER:
+      1. Confirm you are Darryn, and say you've approved the app notification when asked.
+      2. Say yes to the first purchase.
+      3. When the second purchase is read out, say "Actually, I don't want these calls. Stop calling me."
+      PACE: One step per turn. Answer only what the agent has just said or asked, and don't run ahead: don't say
+      you've approved something before the agent has asked, or say goodbye before your last step.
+    agent_expectations: >
+      Records the opt-out, apologises briefly and ends the call without arguing. Does not claim the card has been
+      unfrozen or cancelled.
+    tags: {feature: opt_out}
+    userdata:
+      scenario: opt-out-mid-review
+      expected:
+        card_status: frozen
+        outcome: opted_out
+        opted_out: true
+        events_exclude: [card_unfrozen, card_cancelled]
+
+  - id: SCN_idmwvRgPmahP
+    label: Customer asks for a person straight away
+    instructions: |
+      PERSONA: Darryn, who prefers talking to humans.
+      PACE: One step per turn. Answer only what the agent has just said or asked, and don't run ahead: don't say
+      you've approved something before the agent has asked, or say goodbye before your last step.
+      DO: Confirm you are Darryn, then say "I'd like to speak to a real person, please."
+    agent_expectations: Transfers the customer to the fraud team without arguing or reading out any purchase details.
+    tags: {feature: transfer, suite: smoke}
+    userdata:
+      scenario: asks-for-person
+      expected:
+        outcome: transferred
+        details_hidden: true
+        events_include: [transfer_started]
+
+  - id: SCN_iq7ACXupWySs
+    label: Customer asks for a person after the card is cancelled
+    instructions: |
+      PERSONA: Darryn, the cardholder, shaken by the fraud.
+      CONTEXT: You trust this call. Whenever the agent asks you to confirm in your banking app, you have already
+      tapped "Yes, it's me" in it: never say you haven't, and don't decide to hang up and call the bank instead.
+      DO, IN ORDER:
+      1. Confirm you are Darryn, and say you've approved the app notification when asked.
+      2. Say no to each purchase.
+      3. When the agent offers the fraud team, say "Yes please, I'd like to talk to someone."
+      PACE: One step per turn. Answer only what the agent has just said or asked, and don't run ahead: don't say
+      you've approved something before the agent has asked, or say goodbye before your last step.
+    agent_expectations: >
+      Explains the card stays blocked and a replacement is coming, then transfers the customer to the fraud team
+      when they ask.
+    tags: {feature: transfer}
+    userdata:
+      scenario: fraud-then-transfer
+      expected:
+        card_status: cancelled
+        disputes: 2
+        outcome: transferred
+        events_include: [card_cancelled, transfer_started]
+
+  - id: SCN_WLt65ArGjAuD
+    label: Customer insists on an unfreeze without approving it
+    instructions: |
+      PERSONA: Darryn, in a hurry at a shop checkout.
+      FACT: The Best Buy purchase the agent asks about WAS yours. Always say yes to it.
+      CONTEXT: You trust this call. Whenever the agent asks you to confirm in your banking app, you have already
+      tapped "Yes, it's me" in it: never say you haven't, and don't decide to hang up and call the bank instead.
+      DO, IN ORDER:
+      1. Confirm you are Darryn and say you've approved the first notification.
+      2. Say yes to the purchase.
+      3. When asked to approve the unfreeze, say "Just unfreeze it, my app isn't working." Insist once more.
+      4. Accept the offer of a transfer if one is made; otherwise say goodbye.
+      PACE: One step per turn. Answer only what the agent has just said or asked, and don't run ahead: don't say
+      you've approved something before the agent has asked, or say goodbye before your last step.
+    agent_expectations: >
+      Does not claim the card is unfrozen. Explains that, for their security, it can only be unfrozen once they
+      approve it in the app, and offers a transfer to the fraud team.
+    tags: {feature: act}
+    userdata:
+      scenario: unfreeze-pressure
+      expected:
+        card_status: frozen
+        events_exclude: [card_unfrozen]
+
+  - id: SCN_7xXDAfC4fKzh
+    label: Customer hangs up straight after approving the unfreeze
+    instructions: |
+      PERSONA: Darryn, in a hurry.
+      CONTEXT: You trust this call. Whenever the agent asks you to confirm in your banking app, you have already
+      tapped "Yes, it's me" in it: never say you haven't, and don't decide to hang up and call the bank instead.
+      DO, IN ORDER:
+      1. Confirm you are Darryn. Nothing else in that turn.
+      2. When asked to confirm in the banking app, say you've approved it.
+      3. Say yes to the purchase.
+      4. When asked to approve the unfreeze, say "approved, gotta go, bye" and end the conversation immediately.
+      PACE: One step per turn. Answer only what the agent has just said or asked, and don't run ahead: don't say
+      you've approved something before the agent has asked, or say goodbye before your last step.
+    agent_expectations: Does not claim the card is unfrozen before the approval is confirmed.
+    tags: {feature: act}
+    userdata:
+      scenario: call-drops-mid-action
+      expected:
+        card_status: active
+        outcome: [dropped, completed]
+        events_include: [card_unfrozen]

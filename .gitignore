@@ -1,0 +1,11 @@
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+*.db
+.pytest_cache/
+.DS_Store
+
+# LiveKit Cloud project and agent IDs, written by `lk agent create`; each deployer gets their own
+livekit.toml

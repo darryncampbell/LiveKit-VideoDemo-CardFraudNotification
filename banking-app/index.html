@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Demo Bank</title>
+  <link rel="icon" type="image/svg+xml" href="/app/favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/app/app.css">
+</head>
+<body>
+  <!--
+    In real life the prompts below would arrive as secure mobile push notifications (FCM or APNs), and tapping
+    one would open a full-screen approval in the banking app. In this demo the backend sends them over a
+    WebSocket, and this page draws the push banner and the full-screen approval itself.
+  -->
+  <div class="phone">
+    <div class="statusbar">
+      <span id="clock">9:41</span>
+      <span class="island"></span>
+      <span class="status-icons">
+        <svg width="18" height="12" viewBox="0 0 18 12"><rect x="0" y="8" width="3" height="4" rx="1"/><rect x="5" y="5" width="3" height="7" rx="1"/><rect x="10" y="2.5" width="3" height="9.5" rx="1"/><rect x="15" y="0" width="3" height="12" rx="1"/></svg>
+        <svg width="25" height="12" viewBox="0 0 25 12"><rect x=".5" y=".5" width="21" height="11" rx="3" fill="none" stroke="currentColor" opacity=".4"/><rect x="2" y="2" width="17" height="8" rx="2"/><rect x="23" y="4" width="1.5" height="4" rx=".75" opacity=".4"/></svg>
+      </span>
+    </div>
+
+    <!-- Mock OS push notification -->
+    <button id="notification" class="notification" aria-live="polite">
+      <span class="notif-icon"><svg viewBox="0 0 32 32" width="22" height="22"><path d="M16 2 4 8v2h24V8L16 2Z" fill="currentColor"/><path d="M7 12h3v10H7zm7.5 0h3v10h-3zM22 12h3v10h-3z" fill="currentColor" opacity=".8"/><path d="M4 24h24v3H4z" fill="currentColor"/></svg></span>
+      <span class="notif-body">
+        <span class="notif-top"><strong>Demo Bank</strong><span>now</span></span>
+        <span id="notif-text"></span>
+      </span>
+    </button>
+
+    <div class="screen">
+      <header class="app-header">
+        <div class="logo">
+          <svg viewBox="0 0 32 32" width="30" height="30"><path d="M16 2 4 8v2h24V8L16 2Z" fill="currentColor"/><path d="M7 12h3v10H7zm7.5 0h3v10h-3zM22 12h3v10h-3z" fill="currentColor" opacity=".75"/><path d="M4 24h24v3H4z" fill="currentColor"/></svg>
+          <span><strong>Demo Bank</strong></span>
+        </div>
+        <div class="avatar" id="avatar">D</div>
+      </header>
+
+      <div class="greeting">Good <span id="daypart">day</span>, <span id="first-name">there</span></div>
+
+      <!-- Tap the card to flip it over -->
+      <div class="card-flip" id="card-flip" role="button" tabindex="0" aria-label="Card. Tap to flip.">
+        <div class="card-inner">
+          <div class="card card-front" id="card">
+            <div class="card-top">
+              <span class="card-brand">Demo Bank</span>
+              <svg class="contactless" viewBox="0 0 24 24" width="22" height="22"><path d="M8 7a7 7 0 0 1 0 10M12 4.5a11 11 0 0 1 0 15M4 9.5a3.5 3.5 0 0 1 0 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+            </div>
+            <div class="chip-art"></div>
+            <div class="card-number">•••• •••• •••• <span id="last4">----</span></div>
+            <div class="card-bottom">
+              <span>Debit</span>
+              <span id="card-chip" class="status-chip">—</span>
+            </div>
+            <div class="frozen-overlay" id="frozen-overlay">
+              <svg viewBox="0 0 24 24" width="34" height="34"><rect x="5" y="11" width="14" height="10" rx="2" fill="currentColor"/><path d="M8 11V8a4 4 0 0 1 8 0v3" fill="none" stroke="currentColor" stroke-width="2.2"/></svg>
+              <span id="overlay-text">Frozen for your security</span>
+              <span class="overlay-card">Card ending <span id="overlay-last4">----</span></span>
+            </div>
+          </div>
+          <div class="card card-back" aria-hidden="true">
+            <div class="magstripe"></div>
+            <div class="signature"><span id="signature">Darryn</span></div>
+            <div class="back-help">
+              <span>Questions, or think someone else is using your card? Call us on</span>
+              <strong id="bank-phone">—</strong>
+            </div>
+            <div class="back-small">Demo Bank · We'll never ask for your PIN, full card number or codes.</div>
+          </div>
+        </div>
+      </div>
+      <div class="flip-hint">Tap the card to see the back</div>
+
+      <section class="list">
+        <h3>Recent transactions</h3>
+        <ul id="txns"></ul>
+      </section>
+
+      <section class="list">
+        <h3>Recent notifications</h3>
+        <ul id="notifications"><li class="empty">No notifications yet</li></ul>
+      </section>
+    </div>
+
+    <!-- Full-screen approval, opened from the push notification or a pending row in Recent notifications -->
+    <div id="approval" class="approval" role="dialog" aria-modal="true" aria-labelledby="approval-title">
+      <div id="approval-content"></div>
+    </div>
+
+    <div id="toast" class="toast"></div>
+    <div class="home-indicator"></div>
+  </div>
+
+  <script src="/app/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+[project]
+name = "fraud-demo-escalation"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = [
+    "livekit-agents==1.8.12",
+    "python-dotenv==1.2.4",
+]

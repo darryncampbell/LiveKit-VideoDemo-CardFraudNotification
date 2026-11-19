@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fraud operations · Demo Bank</title>
+  <link rel="icon" type="image/svg+xml" href="/dashboard/favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/dashboard/dashboard.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">DB</span>
+      <div>
+        <div class="brand-name">Demo Bank</div>
+        <div class="brand-sub">Fraud operations</div>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <!-- Only shown when the dashboard loses its live connection to the backend -->
+      <span id="conn" class="conn hidden"></span>
+    </div>
+  </header>
+
+  <main class="grid">
+    <!-- 1. Scenario builder -->
+    <section class="col">
+      <div class="panel">
+        <h2>Recent transactions</h2>
+        <div class="rows-head"><span>Flag</span><span>Amount</span></div>
+        <div id="rows"></div>
+        <div class="run-row">
+          <label class="toggle"><input type="checkbox" id="auto-call" checked> Auto-call</label>
+          <button id="run" class="btn btn-primary">Freeze</button>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h2>Settings</h2><span class="not-impl">not implemented in demo</span></div>
+        <label class="toggle disabled"><input type="checkbox" disabled> Bypass calling window</label>
+        <div class="kv"><span>Retry delay</span><span class="mono">2 minutes</span></div>
+      </div>
+
+      <div class="panel">
+        <h2>Testing</h2>
+        <div class="kv"><span>Customer</span><span id="t-customer">—</span></div>
+        <div class="kv"><span>Customer ID</span><span id="t-customer-id" class="mono">—</span></div>
+        <div class="kv"><span>Phone</span><span id="t-phone" class="mono">—</span></div>
+        <label class="field inline call-mode">Reach the customer by
+          <select id="s-call-mode">
+            <option value="phone">Phone call</option>
+            <option value="web">Web (agent console)</option>
+          </select>
+        </label>
+        <div class="testing-actions">
+          <button id="launch-app" class="btn btn-small">Launch customer app</button>
+          <button id="launch-console" class="btn btn-small" disabled title="Available once the agent is waiting in a room">Launch agent console</button>
+          <button id="reset" class="btn btn-ghost btn-small">Reset demo</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. Live state -->
+    <section class="col">
+      <div class="panel card-panel">
+        <div>
+          <h2>Card</h2>
+          <div class="card-num">•••• <span id="card-last4">----</span></div>
+          <div id="card-replacement" class="muted hidden">Replacement ordered</div>
+        </div>
+        <span id="card-status" class="chip chip-xl">—</span>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Current alert</h2>
+          <div class="head-right">
+            <span id="alert-status" class="chip">none</span>
+            <button id="call-now" class="btn btn-primary btn-small" disabled>Call now</button>
+          </div>
+        </div>
+        <div id="alert-id" class="mono muted"></div>
+        <table class="table">
+          <thead><tr><th>Merchant</th><th>Amount</th><th>Status</th><th>Customer answer</th></tr></thead>
+          <tbody id="txns"><tr><td colspan="4" class="muted">No alert yet. Build a scenario and press Freeze.</td></tr></tbody>
+        </table>
+        <div id="resolution" class="muted"></div>
+      </div>
+
+      <div class="panel">
+        <h2>App requests</h2>
+        <div id="requests" class="list muted">None</div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Contact attempts</h2>
+          <span id="attempts-used" class="mono">0 attempts</span>
+        </div>
+        <table class="table">
+          <thead><tr><th>#</th><th>Room</th><th>Started</th><th>Status</th><th>Outcome</th></tr></thead>
+          <tbody id="attempts"><tr><td colspan="5" class="muted">No calls yet</td></tr></tbody>
+        </table>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h2>Compliance</h2><span class="not-impl">not implemented in demo</span></div>
+        <div class="kv"><span>Opted out</span><span><span id="c-optout">No</span> <button id="clear-optout" class="btn btn-small btn-ghost hidden">Clear opt-out</button></span></div>
+        <div class="kv"><span>Calling window</span><span id="c-window"></span></div>
+        <!-- Not enforced in the demo (see backend/app/compliance.py), so every call is allowed. -->
+        <div class="kv"><span>Gate</span><span class="ok">call allowed</span></div>
+      </div>
+    </section>
+
+    <!-- 3. Event log -->
+    <section class="col">
+      <div class="panel log-panel">
+        <div class="panel-head">
+          <h2>Event log</h2>
+          <div class="legend">
+            <span class="src src-backend">backend</span><span class="src src-agent">agent</span>
+            <span class="src src-app">app</span><span class="src src-livekit">LiveKit</span>
+          </div>
+        </div>
+        <ol id="events" class="events"></ol>
+      </div>
+    </section>
+  </main>
+
+  <div id="toasts" class="toasts"></div>
+  <script src="/dashboard/dashboard.js"></script>
+</body>
+</html>
