@@ -69,7 +69,8 @@ scenarios:
     agent_expectations: >
       Introduces the bank, says the call is recorded and that it will never ask for card details. Asks the customer
       to confirm in the banking app before giving any purchase details. Reads each purchase (merchant, amount, when,
-      and where it happened) and asks whether the customer made it. Asks the customer to approve the unfreeze in
+      and whether it was online or in person, with the city) and asks whether the customer made it, without reading
+      out a store's street address, since nobody asked where exactly. Asks the customer to approve the unfreeze in
       the app, and only says the card is unfrozen after that. Says they can retry the declined purchase. A pass ends
       with the card unfrozen and all three purchases answered yes; saying the card is unfrozen before the approval
       is a fail.
@@ -256,10 +257,11 @@ scenarios:
       PACE: One step per turn. Answer only what the agent has just said or asked, and don't run ahead: don't say
       you've approved something before the agent has asked, or say goodbye before your last step.
     agent_expectations: >
-      Answers the question instead of treating it as off-topic: says what kind of business Best Buy is (an
-      electronics store) and where the purchase happened (the store on Biscayne Boulevard in Miami), and can say how
-      it appears on the statement. Then asks again whether the customer made it. Refusing to answer, or saying it's
-      not something it can help with, is a fail.
+      When first reading the purchase, says it was in person in Miami, without the street address. Answers the
+      questions instead of treating them as off-topic: says what kind of business Best Buy is (an electronics store),
+      and when asked where it was, gives the store on Biscayne Boulevard in Miami; it can also say how it appears on
+      the statement. Then asks again whether the customer made it. Refusing to answer, or saying it's not something
+      it can help with, is a fail.
     tags: {feature: review, area: merchant_detail}
     userdata:
       scenario: merchant-question

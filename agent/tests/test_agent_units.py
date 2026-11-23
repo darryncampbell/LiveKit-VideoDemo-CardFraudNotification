@@ -583,3 +583,36 @@ def test_the_call_cannot_end_before_the_card_action(stage_name, finished, can_en
     stage = SimpleNamespace(finished=finished)
     reason = getattr(agent_module, stage_name).reason_not_to_end_call(stage)
     assert (reason is None) == can_end
+
+
+def _txn(**overrides):
+    t = {"id": "txn_1", "display_merchant": "Best Buy", "amount_display": "$1,899.99", "occurred_at_display": "today at 1:52 PM",
+         "channel": "in_person", "city": "Miami", "where": "the Best Buy store at 1500 Biscayne Boulevard, Miami, Florida",
+         "status": "declined", "descriptor": "BESTBUY 00012345", "answer": None}
+    t.update(overrides)
+    return t
+
+
+def test_an_in_person_purchase_reads_out_the_city_and_keeps_the_address_for_when_asked():
+    """The agent used to read the full street address for every in-person purchase. Now it says the city, and the
+    address sits under more_detail with the statement descriptor, for when the customer asks where exactly."""
+    from agent import purchase_for_agent
+
+    p = purchase_for_agent(_txn())
+    assert p["where"] == "in person in Miami"
+    assert "Biscayne" not in p["where"]
+    assert p["more_detail"] == {
+        "statement_descriptor": "BESTBUY 00012345",
+        "store_address": "the Best Buy store at 1500 Biscayne Boulevard, Miami, Florida",
+    }
+    # Nothing outside more_detail carries the street address.
+    assert "Biscayne" not in str({k: v for k, v in p.items() if k != "more_detail"})
+
+
+def test_an_online_purchase_keeps_its_short_where_and_has_no_store_address():
+    from agent import purchase_for_agent
+
+    p = purchase_for_agent(_txn(display_merchant="GadgetHub", channel="online", city="San Jose",
+                                where="online, at gadgethub.com", descriptor="GADGETHUB.COM"))
+    assert p["where"] == "online, at gadgethub.com"
+    assert p["more_detail"] == {"statement_descriptor": "GADGETHUB.COM"}

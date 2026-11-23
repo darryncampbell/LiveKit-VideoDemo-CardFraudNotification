@@ -490,19 +490,7 @@ class ReviewStage(Stage):
         except BackendRefused:
             return "The bank's systems refused: the customer is not confirmed. Do not share any details."
         self.state.flagged_ids = [t["id"] for t in alert["flagged_transactions"]]
-        purchases = [
-            {
-                "id": t["id"],
-                "merchant": t["display_merchant"],
-                "amount": t["amount_display"],
-                "when": t["occurred_at_display"],
-                "where": t.get("where") or ("online" if t["channel"] == "online" else f"in person, in {t['city']}"),
-                "result": "declined" if t["status"] == "declined" else "went through",
-                "more_detail": {"statement_descriptor": t["descriptor"]},
-                "answered": t["answer"],
-            }
-            for t in alert["flagged_transactions"]
-        ]
+        purchases = [purchase_for_agent(t) for t in alert["flagged_transactions"]]
         return json.dumps({"card_last4_spoken": ", ".join(alert["card_last4"]), "purchases": purchases})
 
     @function_tool()
@@ -532,6 +520,30 @@ class ReviewStage(Stage):
             return f"Recorded. Next, ask about purchase {remaining[0]}."
         all_recognised = all(state.answers[t] for t in state.flagged_ids)
         return ActStage(all_recognised, chat_ctx=self.carried_context())
+
+
+def purchase_for_agent(t: dict) -> dict:
+    """One flagged purchase, as the Review stage gets it.
+
+    "where" is what the agent reads out with every purchase: "in person in Miami", or the online site or app. An
+    in-person purchase's full store address goes under "more_detail", next to the statement descriptor, and is only
+    given if the customer asks where exactly it was. With the address at the top level, the agent read the whole
+    thing out for every purchase.
+    """
+    in_person = t["channel"] != "online"
+    more_detail = {"statement_descriptor": t["descriptor"]}
+    if in_person and t.get("where"):
+        more_detail["store_address"] = t["where"]
+    return {
+        "id": t["id"],
+        "merchant": t["display_merchant"],
+        "amount": t["amount_display"],
+        "when": t["occurred_at_display"],
+        "where": f"in person in {t['city']}" if in_person else (t.get("where") or "online"),
+        "result": "declined" if t["status"] == "declined" else "went through",
+        "more_detail": more_detail,
+        "answered": t["answer"],
+    }
 
 
 def caller_answered_since_last_answer(state: CallState) -> bool:

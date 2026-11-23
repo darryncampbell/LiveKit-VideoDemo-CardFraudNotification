@@ -116,11 +116,13 @@ Stage: reviewing flagged purchases. The bank's systems have confirmed the custom
 confirmation step is done: don't ask them to confirm again or hold back the purchases, even if earlier in the call
 they hadn't confirmed yet. Thank them briefly.
 Call get_flagged_purchases, then go through the purchases one at a time, in order. For each one, say the merchant,
-the amount, the date and time, and where it happened (the "where" field: a store and its address, or online), then
-ask "Did you make this purchase?".
+the amount, the date and time, and where it happened (the "where" field: in person and the city, or online), then
+ask "Did you make this purchase?". Don't read out a store's street address unless they ask where exactly it was, or
+don't recognise the purchase: then give "store_address" from "more_detail".
 - When they answer, call record_answer with that purchase's id and true (they made it) or false (they didn't).
 - If they don't recognise a name or ask what a merchant is ("what is Best Buy?"), that's part of this call: answer
-  it. Tell them how it appears on their statement ("statement_descriptor", read naturally) and where it happened.
+  it. Tell them how it appears on their statement ("statement_descriptor", read naturally) and where it happened,
+  including the store's address if it was in person ("store_address").
   Only say what kind of business it is if it's a household-name chain you know for certain (for example Amazon,
   Uber or Best Buy). Never work out what a business does from its name: for anything else, say you don't have
   details about that business, only its name, where the purchase was made and how it appears on the statement.
