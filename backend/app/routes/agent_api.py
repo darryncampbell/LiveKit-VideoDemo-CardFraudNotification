@@ -169,6 +169,8 @@ async def get_app_request(request_id: str, wait: int = 0, session: Session = Dep
         await asyncio.sleep(0.5)
         session.expire_all()
         req = session.get(AppRequest, request_id)
+        if req is None:  # deleted mid-wait, e.g. a test scenario's setup reset the database
+            raise HTTPException(status_code=404, detail="request not found")
     return {"request_id": req.id, "kind": req.kind, "status": req.status}
 
 

@@ -31,6 +31,8 @@ def test_amd_categories():
     assert action_for_amd("machine-vm") == "voicemail"
     assert action_for_amd("machine-unavailable") == "no_answer"
     assert action_for_amd("machine-ivr") == "converse"  # no transcript: assume call screening
+    assert action_for_amd("machine-screening") == "converse"  # call screening: introduce ourselves
+    assert action_for_amd("wait") == "failed"
     assert action_for_amd("uncertain") == "failed"
 
 
@@ -71,6 +73,29 @@ async def test_voicemail_branch_leaves_the_script_once_and_hangs_up():
     assert session.said == [VOICEMAIL_SCRIPT.format(first_name="Darryn")]
     assert backend.outcomes == ["voicemail"]
     assert session.shut_down
+
+
+@pytest.mark.parametrize(
+    "category, reason, transcript, speech, action, event",
+    [
+        ("human", "finished", "Hello?", 0.84, "converse", {"category": "human", "speech_seconds": 0.8}),
+        ("machine-screening", "finished", "Say your name", 2.0, "converse",
+         {"category": "machine-screening", "speech_seconds": 2.0, "looks_like": "call_screening"}),
+        ("machine-ivr", "finished", "For sales, press 1.", 3.0, "failed",
+         {"category": "machine-ivr", "speech_seconds": 3.0, "looks_like": "phone_menu"}),
+        ("machine-vm", "finished", "Leave a message", 4.26, "voicemail", {"category": "machine-vm", "speech_seconds": 4.3}),
+        ("machine-unavailable", "finished", "The mailbox is full", 1.0, "no_answer",
+         {"category": "machine-unavailable", "speech_seconds": 1.0}),
+        ("human", "internal_error", "", 0.0, "failed", {"category": "uncertain", "speech_seconds": 0.0}),
+    ],
+)
+def test_amd_result_decides_the_action_and_never_sends_the_transcript(category, reason, transcript, speech, action, event):
+    from livekit.agents import AMDCompletedEvent, AMDPredictionEvent
+
+    prediction = AMDPredictionEvent(speech_duration=speech, category=category, reason="prediction",
+                                    transcript=transcript, delay=0.1)
+    result = AMDCompletedEvent(category=category, reason=reason, last_prediction=prediction)
+    assert fraud_agent.amd_outcome(result) == (action, event)
 
 
 def test_sip_failures_map_to_outcomes():
@@ -616,3 +641,34 @@ def test_an_online_purchase_keeps_its_short_where_and_has_no_store_address():
                                 where="online, at gadgethub.com", descriptor="GADGETHUB.COM"))
     assert p["where"] == "online, at gadgethub.com"
     assert p["more_detail"] == {"statement_descriptor": "GADGETHUB.COM"}
+
+
+@pytest.mark.asyncio
+async def test_a_second_check_hands_off_again_and_the_watcher_does_not_interrupt_a_running_check():
+    """The simulations caught the customer saying "I've approved it" just as the watcher saw the approval: the
+    watcher's interrupt cancelled the first check's handoff, the second check returned nothing, and the call stalled."""
+    from livekit.agents import ChatContext
+
+    class Backend(FakeBackend):
+        async def get_app_request(self, request_id, wait=0):
+            return "approved"
+
+    session = _fake_session()
+
+    class OfflineAuth(AuthenticateStage):
+        state = None
+        session = None
+
+    stage = OfflineAuth(chat_ctx=ChatContext.empty())
+    stage.state = CallState(alert_id="alt_1", attempt_no=1, test_mode=True, backend=Backend())
+    stage.session = session
+    stage.request_id = "req_1"
+
+    stage.checking = 1  # a check is running
+    await stage._on_answered("approved")
+    assert not session.interrupted and not session.replies
+    stage.checking = 0
+
+    first = await stage.check_app_confirmation(None)
+    second = await stage.check_app_confirmation(None)
+    assert isinstance(first, ReviewStage) and second is first

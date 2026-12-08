@@ -101,26 +101,27 @@ Once the attempt is open, any unhandled exception records the outcome `failed` b
 
 The SIP code and reason are posted as a `sip_call_failed` event ([agent.py:798-809](agent.py#L798-L809)). That event is how we diagnosed the earlier 403 from Twilio (code 32202, bad trunk credentials) without reading worker logs.
 
-**AMD verdicts.** `action_for_amd` ([agent.py:746-758](agent.py#L746-L758)) maps each verdict to an action:
+**AMD verdicts.** The agent runs LiveKit's multi-turn AMD in classify-only mode (`gate_replies=False`): AMD reports who answered at the first human or machine prediction, and the agent's own code decides what to do. `amd_outcome` and `action_for_amd` map each verdict to an action:
 
 | AMD category | Action | Outcome if the call ends here |
 | --- | --- | --- |
 | `human` | the introduction | none, the conversation starts |
+| `machine-screening` (call screening) | the introduction | none, the cardholder can pick up |
 | `machine-vm` (voicemail greeting) | the fixed voicemail script | `voicemail` |
 | `machine-unavailable` (mailbox full or not set up) | hang up | `no_answer` |
-| `uncertain` | hang up silently | `failed` |
+| `uncertain`, `wait`, or AMD stopped with an error | hang up silently | `failed` |
 | `machine-ivr` | see below | |
 
-`machine-ivr` needed special handling. LiveKit's AMD prompt deliberately puts both phone menus and call screening (Google Call Screen, iOS Live Voicemail) into this one category. Those need opposite responses:
+`machine-ivr` needs a second look. AMD reports call screening (Google Call Screen, iOS Live Voicemail) as `machine-screening`, but a screener can still come back as `machine-ivr`, and the two need opposite responses:
 
 - A call-screening assistant is waiting for the caller to say who they are, and the cardholder can then pick up.
 - A phone menu wants keypad input, and the agent never navigates menus.
 
-I split them using the transcript AMD returns. `KEYPAD_MENU` ([agent.py:734-739](agent.py#L734-L739)) matches menu language: "press 1", "extension", "menu", "keypad", "enter your…". A menu ends the call silently. Anything else is treated as screening and gets the introduction.
+I split them using the transcript of AMD's last prediction. `KEYPAD_MENU` matches menu language: "press 1", "extension", "menu", "keypad", "enter your…". A menu ends the call silently. Anything else is treated as screening and gets the introduction.
 
-That is a keyword heuristic, and I've tested it against representative greetings rather than claiming it's complete. I accept its errors because the introduction is safe for anyone to hear. In the event log only the classification is reported (`looks_like`), never the transcript, which may contain personal data ([agent.py:812-819](agent.py#L812-L819)).
+That is a keyword heuristic, and I've tested it against representative greetings rather than claiming it's complete. I accept its errors because the introduction is safe for anyone to hear. In the event log only the classification is reported (`looks_like`), never the transcript, which may contain personal data (`amd_outcome`).
 
-**Voicemail.** `leave_voicemail` ([agent.py:761-767](agent.py#L761-L767)) says the fixed `VOICEMAIL_SCRIPT` ([prompts.py:26](prompts.py#L26)) once, records the outcome and hangs up. The script is deliberately content-free: the bank's name, the customer's first name, and "call the number on the back of your card". It never mentions fraud, the card or the purchases, because anyone with access to the voicemail box could hear it.
+**Voicemail.** `leave_voicemail` says the fixed `VOICEMAIL_SCRIPT` ([prompts.py:26](prompts.py#L26)) once, records the outcome and hangs up. The script is deliberately content-free: the bank's name, the customer's first name, and "call the number on the back of your card". It never mentions fraud, the card or the purchases, because anyone with access to the voicemail box could hear it.
 
 ## The conversation: five stages
 

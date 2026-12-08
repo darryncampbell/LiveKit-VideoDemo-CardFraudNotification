@@ -222,6 +222,40 @@ The agent must be able to reach the backend during simulations. Set `BANKING_BAC
 
 Not covered by simulations, because they need a real phone line or browser: voicemail, call screening versus phone menus, SIP failures, keypad answers, web mode and a real warm transfer. These are covered by the unit tests and the manual checks below.
 
+## Known issues
+
+### A corrected answer is sometimes lost
+
+Affects both agents. In simulations, the `flows.yaml` scenario "Customer corrects an earlier answer" fails in about 2 runs out of 3. With `--samples 3`, it failed 2 of 3 samples for each agent, Python and Node.
+
+**What happens**
+
+1. The customer answers a purchase ("yes, that was me"), and the agent records it.
+2. When the agent asks about the next purchase, the customer goes back: "Sorry, the Bluebird Café one wasn't me."
+3. The agent says "I'll update that", but it doesn't call `record_answer`. It asks about the next purchase instead.
+4. On the customer's next turn, the LLM calls `record_answer` twice in parallel: once for the correction and once for the new answer.
+5. The one-answer-per-customer-turn rule (`caller_answered_since_last_answer` / `callerAnsweredSinceLastAnswer`) accepts only one of the calls. It rejects the correction with a `ToolError`.
+6. The agent never retries the correction. The original "yes" stands, so no dispute is opened for that purchase, and the agent tells the customer there's nothing to dispute.
+
+**Why**
+
+- The prompt doesn't say what to do when a customer changes an answer.
+- The per-turn rule stops the LLM answering an unasked purchase for the customer, but it treats a correction as a new answer.
+
+**Proposed fix**, in both agents:
+
+- **Code.** Record the customer turn on which each purchase was answered, in a new `answered_at_turn[transaction_id]` field. When `record_answer` is called for a purchase that already has an answer:
+  - accept the call if the customer has spoken since that purchase was answered (`caller_turns > answered_at_turn[transaction_id]`);
+  - don't update `caller_turns_at_last_answer`.
+
+  The correction then doesn't use up the turn, so a correction and a new answer in the same turn can't block each other. The first answer for each purchase keeps the existing rule.
+- **Prompt.** Add one line to the review stage's instructions: "If the customer changes an earlier answer, call record_answer again for that purchase straight away, before asking about the next one."
+- **Test.** Add a unit test for each of these:
+  - a correction and a new answer made in the same customer turn are both recorded;
+  - a correction with no customer turn since the original answer is still rejected.
+
+  Then re-run the scenario with `--samples 3` against both agents.
+
 ## Decisions (for the video)
 
 | Decision | Choice and why |
@@ -233,7 +267,7 @@ Not covered by simulations, because they need a real phone line or browser: voic
 | Storage | A SQLite file (`backend/demo.db`), created and seeded on first start. **Reset demo** (in the dashboard's Testing panel) restores the seed data and keeps your settings. |
 | Currency | The dashboard uses the viewer's local currency, from the browser's locale (for example en-GB gives pounds). **Reset demo** recreates the purchase history in that currency. Supported: USD, GBP, EUR, CAD, AUD and NZD; anything else falls back to USD. |
 | Retries | Not automatic in the demo. After voicemail or no answer, press **Call now** to try again. **Retry delay** stays in Settings as a talking point, marked *not implemented in demo*. |
-| Call screening | LiveKit's answering machine detection puts phone menus and call screening (Google Call Screen, iOS Live Voicemail) in the same category, `machine-ivr`. The agent tells them apart from the words heard: a menu asks you to press keys ("press 1", "extension", "menu"), screening asks who's calling. For screening it speaks its introduction, which is safe for anyone to hear, so the cardholder can pick up. For a menu it hangs up without saying anything (outcome `failed`): the agent never navigates phone menus. The `amd_result` event says which it looked like (never the words). This is a keyword check, so an unusual menu or screening prompt can be misread. |
+| Call screening | LiveKit's answering machine detection reports call screening (Google Call Screen, iOS Live Voicemail) as `machine-screening`, and the agent speaks its introduction. A screener can still be reported as a phone menu (`machine-ivr`), so for that category the agent tells them apart from the words heard: a menu asks you to press keys ("press 1", "extension", "menu"), screening asks who's calling. For screening it speaks its introduction, which is safe for anyone to hear, so the cardholder can pick up. For a menu it hangs up without saying anything (outcome `failed`): the agent never navigates phone menus. The `amd_result` event says which it looked like (never the words). This is a keyword check, so an unusual menu or screening prompt can be misread. |
 | Two-part opening | Whoever answers hears only the bank's name, that the call is recorded, and who we want ("Am I speaking with Darryn?"), with nothing about a card or fraud, in case it's a housemate or a call-screening assistant. The rest of the disclosures (it's about recent activity on their card, we'll never ask for the card number, PIN or codes, how to opt out) come once they confirm, before the app confirmation. Same idea as data minimisation, and unlike the "suspicious transaction" openings scam calls use. |
 | Live call status | The Contact attempts table has a **Status** column (what's happening now) next to **Outcome** (how the call ended). It comes from LiveKit webhooks (agent joined, phone or web participant joined or left, room finished) and from the agent, which reports what only it can see inside the room: the SIP participant's `sip.callStatus` (dialling, answered) and the voicemail detector. It's sent as a `call_status` event, and the status only moves forwards. See [backend/app/call_status.py](backend/app/call_status.py). As a backstop, if a call's room disappears without a `room_finished` webhook (webhook not set up, tunnel down, agent restarted), the backend notices within about 15 seconds and closes the attempt as `dropped` ([backend/app/room_sweeper.py](backend/app/room_sweeper.py)). |
 | Styling | The dashboard is a dark, bank-internal ops tool in IBM Plex. The banking app is a light, rounded consumer app in Manrope. |

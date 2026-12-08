@@ -25,6 +25,7 @@ from dotenv import load_dotenv
 from livekit import api, rtc
 from livekit.agents import (
     AMD,
+    AMDCompletedEvent,
     Agent,
     AgentServer,
     AgentSession,
@@ -375,6 +376,8 @@ class AuthenticateStage(Stage):
         self.request_id: str | None = None
         self.watcher: AppRequestWatcher | None = None
         self.finished = False
+        self.next: ReviewStage | None = None  # the stage an approved check hands off to
+        self.checking = 0  # check_app_confirmation calls in progress
 
     async def on_enter(self) -> None:
         # Part 2 of the opening: now we know it's the cardholder, the rest of the mandatory disclosures.
@@ -404,7 +407,9 @@ class AuthenticateStage(Stage):
             )
 
     async def _on_answered(self, status: str) -> None:
-        if self.finished:
+        # A check already running (the customer said they'd approved it) will see the answer: interrupting it would
+        # cancel the handoff it returns (found by the simulations).
+        if self.finished or self.checking:
             return
         # The customer answered in the app: stop mid-sentence (e.g. a reminder) and check it as a real tool call,
         # which moves on to the review (approved) or ends the call (not approved).
@@ -449,16 +454,23 @@ class AuthenticateStage(Stage):
         """Check whether the customer has approved the confirmation in their banking app."""
         if not self.request_id:
             return "No confirmation has been sent yet. Call send_app_confirmation."
-        status = await self.state.backend.get_app_request(self.request_id, wait=3)
-        if status == "pending":
-            return "Not approved yet. Ask them to tap 'Yes, it's me' in the notification."
-        if self.finished:
-            return None
-        self.finished = True
-        if status == "approved":
-            return ReviewStage(chat_ctx=self.carried_context())
-        await self._auth_failed(interrupt=False)
-        return None  # no LLM reply: the fixed script is all the customer hears
+        self.checking += 1
+        try:
+            status = await self.state.backend.get_app_request(self.request_id, wait=3)
+            if status == "pending":
+                return "Not approved yet. Ask them to tap 'Yes, it's me' in the notification."
+            if self.next:
+                return self.next  # approved already: hand off again, in case the earlier handoff was interrupted
+            if self.finished:
+                return None
+            self.finished = True
+            if status == "approved":
+                self.next = ReviewStage(chat_ctx=self.carried_context())
+                return self.next
+            await self._auth_failed(interrupt=False)
+            return None  # no LLM reply: the fixed script is all the customer hears
+        finally:
+            self.checking -= 1
 
 
 # ===================================================================== 3. review
@@ -560,6 +572,8 @@ class ActStage(Stage):
         self.request_id: str | None = None
         self.watcher: AppRequestWatcher | None = None
         self.finished = False
+        self.next: WrapUpStage | None = None  # the stage a finished unfreeze check hands off to
+        self.checking = 0  # check_unfreeze calls in progress
 
     async def on_enter(self) -> None:
         # The answers already decide the action, so code triggers it, as a real tool call.
@@ -595,12 +609,14 @@ class ActStage(Stage):
         else:
             result = (
                 f"The unfreeze was not approved in the banking app (it was {status}), so the card stays frozen. "
-                "They can call the number on the back of their card, or speak to the fraud team now."
+                "Tell them so, and that whenever they want it unfrozen they can call the number on the back of their "
+                "card, or speak to the fraud team now."
             )
         return WrapUpStage(result, chat_ctx=self.carried_context())
 
     async def _on_unfreeze_answered(self, status: str) -> None:
-        if self.finished:
+        # A check already running will see the answer: interrupting it would cancel the handoff it returns.
+        if self.finished or self.checking:
             return
         # The customer answered in the app: stop mid-sentence and check it as a real tool call, which moves on
         # to Wrap up with the result.
@@ -673,13 +689,18 @@ class ActStage(Stage):
         """Check whether the customer has approved the unfreeze in their banking app."""
         if not self.request_id:
             return "No unfreeze request yet. Call request_unfreeze."
-        status = await self.state.backend.get_app_request(self.request_id, wait=3)
-        if status == "pending":
-            return "Not approved yet. The card is still frozen."
-        if self.finished:
-            return None
-        self.finished = True
-        return self._wrap_up_for(status)
+        self.checking += 1
+        try:
+            status = await self.state.backend.get_app_request(self.request_id, wait=3)
+            if status == "pending":
+                return "Not approved yet. The card is still frozen."
+            if self.next:
+                return self.next  # answered already: hand off again, in case the earlier handoff was interrupted
+            self.finished = True
+            self.next = self._wrap_up_for(status)
+            return self.next
+        finally:
+            self.checking -= 1
 
     async def _fraud_step(self) -> "WrapUpStage | str | None":
         try:
@@ -729,8 +750,9 @@ def outcome_for_sip_status(code: int | None) -> str:
     return "failed"
 
 
-# LiveKit's AMD puts phone menus AND call screening (Google Call Screen, iOS Live Voicemail...) in one category,
-# machine-ivr. A menu asks you to press keys; screening asks who you are. Only the words tell them apart.
+# LiveKit's AMD reports call screening (Google Call Screen, iOS Live Voicemail...) as machine-screening, but a
+# screener can still come back as machine-ivr. A menu asks you to press keys; screening asks who you are. Only the
+# words tell them apart, so machine-ivr is checked again here.
 KEYPAD_MENU = re.compile(
     r"\bpress(?:\s+the)?\s+(?:\d|zero|one|two|three|four|five|six|seven|eight|nine|star|pound|hash)\b"
     r"|\bextension\b|\b(?:main\s+)?menu\b|\bkeypad\b|\benter\s+(?:your|the)\b",
@@ -752,14 +774,29 @@ def action_for_amd(category: str, transcript: str = "") -> str:
         return "failed" if is_keypad_menu(transcript) else "converse"
     return {
         "human": "converse",
+        "machine-screening": "converse",  # same as call screening above: introduce ourselves
         "machine-vm": "voicemail",
         "machine-unavailable": "no_answer",
         "uncertain": "failed",
     }.get(category, "failed")
 
 
+def amd_outcome(result: AMDCompletedEvent) -> tuple[str, dict]:
+    """What to do after AMD, and the amd_result event for the dashboard (no transcript: it may hold PII)."""
+    # AMD that stopped without detecting the call (an internal error, no audio) counts as uncertain: hang up.
+    category = "uncertain" if result.is_error else result.category.value
+    prediction = result.last_prediction
+    transcript = prediction.transcript if prediction else ""
+    event: dict = {"category": category, "speech_seconds": round(prediction.speech_duration, 1) if prediction else 0.0}
+    if category == "machine-ivr":
+        event["looks_like"] = "phone_menu" if is_keypad_menu(transcript) else "call_screening"
+    elif category == "machine-screening":
+        event["looks_like"] = "call_screening"
+    return action_for_amd(category, transcript), event
+
+
 async def leave_voicemail(session: AgentSession, state: CallState) -> None:
-    """AMD waited for the greeting to finish. Say the script once, record the outcome, hang up."""
+    """AMD heard the greeting. Say the script once, record the outcome, hang up."""
     await session.say(
         VOICEMAIL_SCRIPT.format(first_name=state.first_name), allow_interruptions=False, add_to_chat_ctx=False
     )
@@ -779,7 +816,10 @@ async def dial_and_screen(ctx: JobContext, session: AgentSession, state: CallSta
 
     state.report_status("dialling")
     try:
-        async with AMD(session, participant_identity=identity, ivr_detection=False) as detector:
+        # gate_replies=False: classify only. AMD reports who answered at the first human or machine prediction, and
+        # the code below decides what to do (talk, leave the voicemail or hang up). AwaitingAnswer stays silent
+        # meanwhile, so AMD never needs to hold or cancel a reply.
+        async with AMD(session, participant_identity=identity, gate_replies=False) as detector:
             await ctx.api.sip.create_sip_participant(
                 api.CreateSIPParticipantRequest(
                     room_name=ctx.room.name,
@@ -808,15 +848,8 @@ async def dial_and_screen(ctx: JobContext, session: AgentSession, state: CallSta
         session.shutdown()
         return
 
-    category = result.category.value if hasattr(result.category, "value") else str(result.category)
-    transcript = getattr(result, "transcript", "") or ""  # what was heard; may hold PII, so never logged or sent
-    action = action_for_amd(category, transcript)
-    detail = {}
-    if category == "machine-ivr":
-        detail["looks_like"] = "phone_menu" if is_keypad_menu(transcript) else "call_screening"
-    await state.backend.post_event(
-        state.alert_id, "amd_result", category=category, speech_seconds=round(result.speech_duration, 1), **detail
-    )
+    action, event = amd_outcome(result)
+    await state.backend.post_event(state.alert_id, "amd_result", **event)
     if action == "converse":
         state.report_status("talking")
         session.update_agent(IntroduceStage(state.first_name))

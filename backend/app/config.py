@@ -23,7 +23,9 @@ FRAUD_TEAM_NUMBER = os.getenv("FRAUD_TEAM_NUMBER", "")
 DATABASE_PATH = os.getenv("DATABASE_PATH", str(BACKEND_DIR / "demo.db"))
 APP_REQUEST_TTL_SECONDS = int(os.getenv("APP_REQUEST_TTL_SECONDS", "120"))
 
-FRAUD_AGENT_NAME = "fraud-alert-agent"
+# The agent the dashboard dispatches. "fraud-alert-agent" is the Python agent (agent/); set
+# "fraud-alert-agent-node" to dispatch the Node.js port (agent-node/) instead.
+FRAUD_AGENT_NAME = os.getenv("FRAUD_AGENT_NAME", "fraud-alert-agent")
 # Agent deployment to dispatch to. Empty means production (the agent deployed to LiveKit Cloud).
 # Set it to the name passed to `lk agent dev --deployment …` to reach a local dev worker.
 AGENT_DEPLOYMENT = os.getenv("AGENT_DEPLOYMENT", "")
